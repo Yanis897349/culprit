@@ -106,7 +106,7 @@ async fn run_bisect(mut args: RunArgs) -> Result<()> {
     let report = runner.run(BisectOptions { good, bad, command })?;
     output::print_bisect_report(&report);
 
-    let send_ai = args.ai || should_prompt_for_ai(args.yes)?;
+    let send_ai = args.ai || args.yes || (interactive && should_prompt_for_ai(false)?);
     if send_ai {
         explain_report(
             &repo_path,
@@ -179,7 +179,7 @@ async fn explain_report(
 
     let config = Config::load()?;
     if !config.ai.available() {
-        bail!("CULPRIT_API_KEY is not set; local explanation was printed without AI");
+        bail!("CULPRIT_API_KEY is not set, local explanation was printed without AI");
     }
 
     let client = AiClient::new(config.ai)?;
