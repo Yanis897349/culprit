@@ -106,6 +106,21 @@ fn doctor_reports_repo_and_ai_status() {
         .stdout(predicate::str::contains("WARN ai key"));
 }
 
+#[test]
+fn explain_prints_local_context_without_ai_prompt() {
+    let repo = FixtureRepo::new();
+    let commit = repo.commit_file("status.txt", "ok\n", "good");
+
+    let mut command = Command::cargo_bin("culprit").unwrap();
+    command.args(["explain", &commit, "--repo", repo.path().to_str().unwrap()]);
+
+    command
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Local suspect context"))
+        .stdout(predicate::str::contains(commit));
+}
+
 struct FixtureRepo {
     dir: TempDir,
 }

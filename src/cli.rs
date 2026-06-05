@@ -121,7 +121,7 @@ async fn run_bisect(mut args: RunArgs) -> Result<()> {
 }
 
 async fn explain(args: ExplainArgs) -> Result<()> {
-    let send_ai = args.ai || args.yes || should_prompt_for_ai(false)?;
+    let send_ai = args.yes || (args.ai && should_prompt_for_ai(false)?);
     explain_report(&args.repo, &args.commit, None, send_ai).await
 }
 
