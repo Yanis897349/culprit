@@ -6,6 +6,8 @@ use serde::Deserialize;
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_MODEL: &str = "gpt-4.1-mini";
 const DEFAULT_MAX_DIFF_BYTES: usize = 24_000;
+const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 800;
+const DEFAULT_TIMEOUT_SECONDS: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -18,6 +20,8 @@ pub struct AiConfig {
     pub base_url: String,
     pub model: String,
     pub max_diff_bytes: usize,
+    pub max_output_tokens: u32,
+    pub timeout_seconds: u64,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -30,11 +34,13 @@ struct FileAiConfig {
     base_url: Option<String>,
     model: Option<String>,
     max_diff_bytes: Option<usize>,
+    max_output_tokens: Option<u32>,
+    timeout_seconds: Option<u64>,
 }
 
 impl Config {
-    pub fn load() -> Result<Self> {
-        Self::from_sources(Path::new(".culprit.toml"))
+    pub fn load_for_repo(repo_root: &Path) -> Result<Self> {
+        Self::from_sources(&repo_root.join(".culprit.toml"))
     }
 
     pub fn from_sources(path: &Path) -> Result<Self> {
@@ -68,6 +74,18 @@ impl Config {
                     .and_then(|value| value.parse().ok())
                     .or(file_ai.max_diff_bytes)
                     .unwrap_or(DEFAULT_MAX_DIFF_BYTES),
+                max_output_tokens: env::var("CULPRIT_MAX_OUTPUT_TOKENS")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .or(file_ai.max_output_tokens)
+                    .filter(|value| *value > 0)
+                    .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
+                timeout_seconds: env::var("CULPRIT_TIMEOUT_SECONDS")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .or(file_ai.timeout_seconds)
+                    .filter(|value| *value > 0)
+                    .unwrap_or(DEFAULT_TIMEOUT_SECONDS),
             },
         })
     }
@@ -99,6 +117,8 @@ mod tests {
         assert_eq!(config.ai.base_url, DEFAULT_BASE_URL);
         assert_eq!(config.ai.model, DEFAULT_MODEL);
         assert_eq!(config.ai.max_diff_bytes, DEFAULT_MAX_DIFF_BYTES);
+        assert_eq!(config.ai.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS);
+        assert_eq!(config.ai.timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
     }
 
     #[test]
@@ -112,6 +132,8 @@ mod tests {
 base_url = "http://localhost:11434/v1"
 model = "local-model"
 max_diff_bytes = 1000
+max_output_tokens = 400
+timeout_seconds = 10
 "#,
         )
         .unwrap();
@@ -121,6 +143,8 @@ max_diff_bytes = 1000
         assert_eq!(config.ai.base_url, "http://localhost:11434/v1");
         assert_eq!(config.ai.model, "local-model");
         assert_eq!(config.ai.max_diff_bytes, 1000);
+        assert_eq!(config.ai.max_output_tokens, 400);
+        assert_eq!(config.ai.timeout_seconds, 10);
         assert_eq!(config.ai.api_key, None);
     }
 }

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,7 @@ struct ChatRequest {
     model: String,
     messages: Vec<ChatMessage>,
     temperature: f32,
+    max_tokens: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -50,6 +53,7 @@ impl AiClient {
     pub fn new(config: AiConfig) -> Result<Self> {
         Ok(Self {
             http: Client::builder()
+                .timeout(Duration::from_secs(config.timeout_seconds))
                 .build()
                 .context("failed to build HTTP client")?,
             config,
@@ -66,6 +70,7 @@ impl AiClient {
         let request = ChatRequest {
             model: self.config.model.clone(),
             temperature: 0.2,
+            max_tokens: self.config.max_output_tokens,
             messages: vec![
                 ChatMessage {
                     role: "system".to_string(),

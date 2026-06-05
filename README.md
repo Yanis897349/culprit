@@ -66,7 +66,7 @@ culprit doctor
 
 ## AI configuration
 
-AI is optional and bring-your-own-key. Culprit does not store API keys and does not send repository content unless you explicitly opt in with `--ai`, `--yes`, or the interactive confirmation prompt.
+AI is optional and bring-your-own-key. Culprit does not store API keys and does not send repository content unless you explicitly opt in with `--ai` or the guided confirmation prompt. Use `--ai --yes` for scripted runs that should skip the confirmation prompt.
 
 Environment variables:
 
@@ -75,6 +75,8 @@ export CULPRIT_API_KEY="..."
 export CULPRIT_BASE_URL="https://api.openai.com/v1"
 export CULPRIT_MODEL="gpt-4.1-mini"
 export CULPRIT_MAX_DIFF_BYTES="24000"
+export CULPRIT_MAX_OUTPUT_TOKENS="800"
+export CULPRIT_TIMEOUT_SECONDS="60"
 ```
 
 You can also set non-secret defaults in `.culprit.toml`:
@@ -84,7 +86,11 @@ You can also set non-secret defaults in `.culprit.toml`:
 base_url = "https://api.openai.com/v1"
 model = "gpt-4.1-mini"
 max_diff_bytes = 24000
+max_output_tokens = 800
+timeout_seconds = 60
 ```
+
+When `--repo` points at another checkout, Culprit reads `.culprit.toml` from that repository root.
 
 ## Safety model
 
@@ -95,6 +101,7 @@ Culprit is designed for real repositories:
 - calls `git bisect reset` after successful and failed runs
 - captures only a short test-output tail for summaries
 - trims diff context before AI calls
+- bounds AI response length and request timeout
 
 The test command should not modify tracked files. If your test suite creates build output, configure it to write ignored files or temporary directories.
 

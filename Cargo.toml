@@ -5,6 +5,11 @@ edition = "2021"
 description = "AI-powered Git bisect assistant for finding bug-introducing commits"
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/Yanis897349/culprit"
+homepage = "https://github.com/Yanis897349/culprit"
+documentation = "https://github.com/Yanis897349/culprit#readme"
+keywords = ["ai", "bisect", "debugging", "git", "cli"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow = "1.0"

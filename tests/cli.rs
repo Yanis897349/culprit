@@ -18,29 +18,6 @@ fn run_finds_culprit_and_restores_head() {
     let original_head = repo.git_stdout(&["rev-parse", "HEAD"]);
 
     let mut command = Command::cargo_bin("culprit").unwrap();
-    command
-        .args([
-            "run",
-            "--repo",
-            repo.path().to_str().unwrap(),
-            "--good",
-            &good,
-            "--bad",
-            "HEAD",
-            "--cmd",
-            "grep -q ok status.txt",
-            "--yes",
-        ])
-        .env_remove("CULPRIT_API_KEY");
-
-    command
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("CULPRIT_API_KEY is not set"));
-
-    assert_eq!(repo.git_stdout(&["rev-parse", "HEAD"]), original_head);
-
-    let mut command = Command::cargo_bin("culprit").unwrap();
     command.args([
         "run",
         "--repo",
@@ -58,6 +35,66 @@ fn run_finds_culprit_and_restores_head() {
         .success()
         .stdout(predicate::str::contains("Culprit found"))
         .stdout(predicate::str::contains(culprit));
+
+    assert_eq!(repo.git_stdout(&["rev-parse", "HEAD"]), original_head);
+}
+
+#[test]
+fn yes_requires_ai_flag() {
+    let repo = FixtureRepo::new();
+    let good = repo.commit_file("status.txt", "ok\n", "good");
+    repo.commit_file("status.txt", "broken\n", "bad");
+
+    let mut command = Command::cargo_bin("culprit").unwrap();
+    command.args([
+        "run",
+        "--repo",
+        repo.path().to_str().unwrap(),
+        "--good",
+        &good,
+        "--bad",
+        "HEAD",
+        "--cmd",
+        "grep -q ok status.txt",
+        "--yes",
+    ]);
+
+    command
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--ai"));
+}
+
+#[test]
+fn ai_failure_after_bisect_restores_head() {
+    let repo = FixtureRepo::new();
+    let good = repo.commit_file("status.txt", "ok\n", "good");
+    repo.commit_file("note.txt", "still ok\n", "unrelated");
+    repo.commit_file("status.txt", "broken\n", "introduce bug");
+    repo.commit_file("note.txt", "still broken\n", "later commit");
+    let original_head = repo.git_stdout(&["rev-parse", "HEAD"]);
+
+    let mut command = Command::cargo_bin("culprit").unwrap();
+    command
+        .args([
+            "run",
+            "--repo",
+            repo.path().to_str().unwrap(),
+            "--good",
+            &good,
+            "--bad",
+            "HEAD",
+            "--cmd",
+            "grep -q ok status.txt",
+            "--ai",
+            "--yes",
+        ])
+        .env_remove("CULPRIT_API_KEY");
+
+    command
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("CULPRIT_API_KEY is not set"));
 
     assert_eq!(repo.git_stdout(&["rev-parse", "HEAD"]), original_head);
 }
@@ -104,6 +141,49 @@ fn doctor_reports_repo_and_ai_status() {
         .stdout(predicate::str::contains("Culprit doctor"))
         .stdout(predicate::str::contains("OK  repo"))
         .stdout(predicate::str::contains("WARN ai key"));
+}
+
+#[test]
+fn doctor_uses_repo_local_config() {
+    let repo = FixtureRepo::new();
+    repo.commit_file("status.txt", "ok\n", "good");
+    fs::write(
+        repo.path().join(".culprit.toml"),
+        r#"
+[ai]
+base_url = "http://localhost:11434/v1"
+model = "repo-local-model"
+"#,
+    )
+    .unwrap();
+
+    let mut command = Command::cargo_bin("culprit").unwrap();
+    command
+        .args(["doctor", "--repo", repo.path().to_str().unwrap()])
+        .env_remove("CULPRIT_API_KEY")
+        .env_remove("CULPRIT_BASE_URL")
+        .env_remove("CULPRIT_MODEL");
+
+    command
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "OK  ai base url: http://localhost:11434/v1",
+        ))
+        .stdout(predicate::str::contains("OK  ai model: repo-local-model"));
+}
+
+#[test]
+fn doctor_fails_outside_git_repo() {
+    let dir = TempDir::new().unwrap();
+
+    let mut command = Command::cargo_bin("culprit").unwrap();
+    command.args(["doctor", "--repo", dir.path().to_str().unwrap()]);
+
+    command
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("ERR repo"));
 }
 
 #[test]

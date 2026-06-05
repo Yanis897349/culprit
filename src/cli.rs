@@ -49,7 +49,7 @@ pub struct RunArgs {
     #[arg(long)]
     pub ai: bool,
     /// Do not prompt before sending bounded diff/test context to AI.
-    #[arg(long)]
+    #[arg(long, requires = "ai")]
     pub yes: bool,
     /// Repository path. Defaults to the current directory.
     #[arg(long, default_value = ".")]
@@ -64,7 +64,7 @@ pub struct ExplainArgs {
     #[arg(long)]
     pub ai: bool,
     /// Do not prompt before sending bounded diff context to AI.
-    #[arg(long)]
+    #[arg(long, requires = "ai")]
     pub yes: bool,
     /// Repository path. Defaults to the current directory.
     #[arg(long, default_value = ".")]
@@ -106,7 +106,7 @@ async fn run_bisect(mut args: RunArgs) -> Result<()> {
     let report = runner.run(BisectOptions { good, bad, command })?;
     output::print_bisect_report(&report);
 
-    let send_ai = args.ai || args.yes || (interactive && should_prompt_for_ai(false)?);
+    let send_ai = should_send_ai(args.ai, args.yes, interactive)?;
     if send_ai {
         explain_report(
             &repo_path,
@@ -121,7 +121,7 @@ async fn run_bisect(mut args: RunArgs) -> Result<()> {
 }
 
 async fn explain(args: ExplainArgs) -> Result<()> {
-    let send_ai = args.yes || (args.ai && should_prompt_for_ai(false)?);
+    let send_ai = should_send_ai(args.ai, args.yes, false)?;
     explain_report(&args.repo, &args.commit, None, send_ai).await
 }
 
@@ -152,11 +152,23 @@ fn fill_run_args(args: &mut RunArgs) -> Result<()> {
     Ok(())
 }
 
-fn should_prompt_for_ai(skip_prompt: bool) -> Result<bool> {
-    if skip_prompt {
-        return Ok(true);
+fn should_send_ai(ai_requested: bool, skip_prompt: bool, guided_flow: bool) -> Result<bool> {
+    if ai_requested {
+        return if skip_prompt {
+            Ok(true)
+        } else {
+            should_prompt_for_ai()
+        };
     }
 
+    if guided_flow {
+        return should_prompt_for_ai();
+    }
+
+    Ok(false)
+}
+
+fn should_prompt_for_ai() -> Result<bool> {
     Ok(Confirm::with_theme(&ColorfulTheme::default())
         .with_prompt("Send bounded commit context to your configured AI provider?")
         .default(false)
@@ -177,7 +189,7 @@ async fn explain_report(
         return Ok(());
     }
 
-    let config = Config::load()?;
+    let config = Config::load_for_repo(repo.root())?;
     if !config.ai.available() {
         bail!("CULPRIT_API_KEY is not set, local explanation was printed without AI");
     }

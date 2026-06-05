@@ -70,7 +70,7 @@ impl GitRepo {
     pub fn ensure_clean_worktree(&self) -> Result<()> {
         let status = self.git_success(&["status", "--porcelain"])?;
         if !status.stdout.trim().is_empty() {
-            bail!("worktree is not clean; commit, stash, or pass --allow-dirty");
+            bail!("worktree is not clean, commit, stash, or pass --allow-dirty");
         }
         Ok(())
     }
