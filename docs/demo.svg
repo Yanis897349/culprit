@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="560" viewBox="0 0 980 560" role="img" aria-labelledby="title desc">
+  <title id="title">Culprit terminal demo</title>
+  <desc id="desc">A terminal preview showing Culprit finding a suspected bug-introducing commit.</desc>
+  <rect width="980" height="560" fill="#101418"/>
+  <rect x="24" y="24" width="932" height="512" rx="8" fill="#151b20" stroke="#2d3740"/>
+  <circle cx="56" cy="54" r="7" fill="#ff5f56"/>
+  <circle cx="78" cy="54" r="7" fill="#ffbd2e"/>
+  <circle cx="100" cy="54" r="7" fill="#27c93f"/>
+  <text x="124" y="60" fill="#9aa7b2" font-family="SFMono-Regular, Consolas, monospace" font-size="15">culprit run</text>
+  <g font-family="SFMono-Regular, Consolas, monospace" font-size="18">
+    <text x="56" y="112" fill="#d6dee6">$ culprit run --good HEAD~3 --bad HEAD --cmd "grep -q ok status.txt"</text>
+    <text x="56" y="158" fill="#7dd3fc">Checking worktree...</text>
+    <text x="56" y="190" fill="#8ce99a">OK clean worktree</text>
+    <text x="56" y="236" fill="#7dd3fc">Running Git bisect with deterministic test outcomes</text>
+    <text x="84" y="278" fill="#8ce99a">GOOD 5b7e2d1 status remains ok</text>
+    <text x="84" y="310" fill="#ffb86b">BAD  9c3b7f4 status changed to broken</text>
+    <text x="84" y="342" fill="#ffb86b">BAD  c41a8a2 later commit still fails</text>
+    <text x="56" y="400" fill="#f8f8f2">Culprit found</text>
+    <text x="84" y="438" fill="#f8f8f2">culprit: 9c3b7f4d2a6c8f1e9b0a3d5c7e2f4a6b8c1d3e5f</text>
+    <text x="84" y="470" fill="#9aa7b2">AI summary optional: send bounded diff context only after opt-in</text>
+  </g>
+</svg>
