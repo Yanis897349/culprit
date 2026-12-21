@@ -9,7 +9,7 @@ if [ -e "$target" ]; then
 fi
 
 mkdir -p "$target"
-git -C "$target" init >/dev/null
+git -C "$target" init -b main >/dev/null
 git -C "$target" config user.name "Culprit Demo"
 git -C "$target" config user.email "demo@example.com"
 git -C "$target" config commit.gpgsign false
@@ -36,5 +36,5 @@ Created demo repo at $target
 
 Try:
   cd "$target"
-  culprit run --good HEAD~3 --bad HEAD --cmd "grep -q ok status.txt"
+  culprit run --good HEAD~3 --bad HEAD --cmd "grep -qx ok status.txt"
 EOF

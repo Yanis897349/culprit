@@ -1,11 +1,16 @@
 use std::{
-    process::Command,
+    io,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 
-use crate::git::{CommandResult, GitRepo};
+use crate::{capture::read_tail, git::GitRepo};
 
 #[derive(Debug, Clone)]
 pub struct BisectOptions {
@@ -42,55 +47,29 @@ pub struct BisectRunner {
     repo: GitRepo,
 }
 
-struct BisectSession<'a> {
-    repo: &'a GitRepo,
-    active: bool,
-}
-
 impl BisectRunner {
     pub fn new(repo: GitRepo) -> Self {
         Self { repo }
     }
 
     pub fn run(&self, options: BisectOptions) -> Result<BisectReport> {
+        self.repo.ensure_no_bisect()?;
+        ensure!(!options.command.trim().is_empty(), "empty test command");
+        let good = self.repo.resolve_commit(&options.good)?;
+        let bad = self.repo.resolve_commit(&options.bad)?;
+        ensure!(good != bad, "good and bad resolve to the same commit");
+        let interrupted = install_interrupt_handler()?;
         let started = Instant::now();
-        let mut session = BisectSession::start(&self.repo, &options)?;
-        let mut steps = Vec::new();
 
-        let culprit = loop {
-            let commit = self.repo.current_commit()?;
-            let command_result = run_test_command(&self.repo, &options.command)
-                .with_context(|| format!("failed to run test command at {commit}"))?;
-            let outcome = TestOutcome::from_code(command_result.code);
-            let output_tail = tail_lines(&command_result.combined(), 40);
-
-            let mark = match outcome {
-                TestOutcome::Good => "good",
-                TestOutcome::Bad => "bad",
-                TestOutcome::Skip => "skip",
-            };
-            let bisect_result = self.repo.git(&["bisect", mark])?;
-
-            steps.push(BisectStep {
-                commit,
-                outcome,
-                output_tail,
-            });
-
-            if let Some(found) = parse_first_bad_commit(&bisect_result.combined()) {
-                break found;
-            }
-
-            if !bisect_result.success() {
-                bail!(
-                    "git bisect {mark} failed: {}",
-                    bisect_result.combined_trimmed()
-                );
-            }
-        };
-
-        session.reset()?;
-
+        self.repo.git_success(&["bisect", "start"])?;
+        // Every ordinary exit after start goes through this reset, including
+        // invalid ranges, inconclusive skips and an interrupted test command.
+        let result = self.search(&good, &bad, &options.command, &interrupted);
+        if let Err(reset) = self.repo.git_success(&["bisect", "reset"]) {
+            let cause = result.err().map(|e| format!("{e:#}\n")).unwrap_or_default();
+            bail!("{cause}Could not restore the checkout. Check git status and run git bisect reset: {reset:#}");
+        }
+        let (culprit, steps) = result?;
         Ok(BisectReport {
             good: options.good,
             bad: options.bad,
@@ -100,6 +79,56 @@ impl BisectRunner {
             elapsed: started.elapsed(),
         })
     }
+
+    fn search(
+        &self,
+        good: &str,
+        bad: &str,
+        command: &str,
+        interrupted: &AtomicBool,
+    ) -> Result<(String, Vec<BisectStep>)> {
+        let mut steps: Vec<BisectStep> = Vec::new();
+        self.repo.git_success(&["bisect", "bad", bad])?;
+        let mut result = self.repo.git_success(&["bisect", "good", good])?;
+        loop {
+            ensure!(!interrupted.load(Ordering::Relaxed), "bisect interrupted");
+            // Git may already know the answer when the endpoints are adjacent.
+            if let Some(found) = parse_first_bad_commit(&result.stdout) {
+                return Ok((found, steps));
+            }
+            let commit = self.repo.resolve_commit("HEAD")?;
+            ensure!(
+                commit != good && commit != bad && !steps.iter().any(|step| step.commit == commit),
+                "git bisect did not advance to a new candidate: {}",
+                result.combined_trimmed()
+            );
+            let (outcome, output_tail) = run_test_command(&self.repo, command)
+                .with_context(|| format!("test command aborted at {commit}"))?;
+            ensure!(!interrupted.load(Ordering::Relaxed), "bisect interrupted");
+            result = self.repo.git_success(&["bisect", &outcome.to_string()])?;
+            steps.push(BisectStep {
+                commit,
+                outcome,
+                output_tail,
+            });
+        }
+    }
+}
+
+// A terminal interrupt reaches both the CLI and its foreground test. Defer
+// exiting until the command returns and the original checkout is restored.
+fn install_interrupt_handler() -> Result<Arc<AtomicBool>> {
+    let flag = Arc::new(AtomicBool::new(false));
+    let active = Arc::downgrade(&flag);
+    ctrlc::set_handler(move || {
+        if let Some(flag) = active.upgrade() {
+            if !flag.swap(true, Ordering::Relaxed) {
+                return;
+            }
+        }
+        std::process::exit(130);
+    })?;
+    Ok(flag)
 }
 
 impl BisectReport {
@@ -113,11 +142,16 @@ impl BisectReport {
 }
 
 impl TestOutcome {
-    pub fn from_code(code: Option<i32>) -> Self {
+    fn from_code(code: Option<i32>) -> Result<Self> {
         match code {
-            Some(0) => Self::Good,
-            Some(125) => Self::Skip,
-            _ => Self::Bad,
+            Some(0) => Ok(Self::Good),
+            Some(125) => Ok(Self::Skip),
+            Some(1..=124) => Ok(Self::Bad),
+            Some(status @ (126 | 127)) => {
+                bail!("command unavailable (exit {status}), check --cmd and PATH")
+            }
+            Some(status) => bail!("exit status {status}"),
+            None => bail!("terminated by a signal"),
         }
     }
 }
@@ -132,61 +166,30 @@ impl std::fmt::Display for TestOutcome {
     }
 }
 
-impl<'a> BisectSession<'a> {
-    fn start(repo: &'a GitRepo, options: &BisectOptions) -> Result<Self> {
-        repo.git_success(&["bisect", "start"])?;
-        let session = Self { repo, active: true };
-
-        if let Err(error) = session.repo.git_success(&["bisect", "bad", &options.bad]) {
-            let _ = session.repo.git(&["bisect", "reset"]);
-            return Err(error);
-        }
-        if let Err(error) = session.repo.git_success(&["bisect", "good", &options.good]) {
-            let _ = session.repo.git(&["bisect", "reset"]);
-            return Err(error);
-        }
-
-        Ok(session)
-    }
-
-    fn reset(&mut self) -> Result<()> {
-        if self.active {
-            self.repo.git_success(&["bisect", "reset"])?;
-            self.active = false;
-        }
-        Ok(())
-    }
-}
-
-impl Drop for BisectSession<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            let _ = self.repo.git(&["bisect", "reset"]);
-        }
-    }
-}
-
-fn run_test_command(repo: &GitRepo, command: &str) -> Result<CommandResult> {
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(command)
+fn run_test_command(repo: &GitRepo, command: &str) -> Result<(TestOutcome, String)> {
+    let (reader, writer) = io::pipe()?;
+    let mut child = Command::new("sh")
+        .args(["-c", command])
         .current_dir(repo.root())
-        .output()
+        .env_remove("CULPRIT_API_KEY")
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .spawn()
         .context("failed to spawn shell for test command")?;
-    Ok(CommandResult::from(output))
+    let tail = read_tail(reader);
+    let status = child.wait()?;
+    Ok((TestOutcome::from_code(status.code())?, tail?))
 }
 
 fn parse_first_bad_commit(output: &str) -> Option<String> {
-    output
-        .lines()
-        .find_map(|line| line.strip_suffix(" is the first bad commit"))
-        .map(str::to_string)
-}
-
-pub fn tail_lines(text: &str, max_lines: usize) -> String {
-    let lines = text.lines().collect::<Vec<_>>();
-    let start = lines.len().saturating_sub(max_lines);
-    lines[start..].join("\n")
+    let line = output.lines().next()?;
+    // Git 2.56 quotes the term, while older releases print it unquoted.
+    let oid = line
+        .strip_suffix(" is the first 'bad' commit")
+        .or_else(|| line.strip_suffix(" is the first bad commit"))?;
+    (matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| oid.to_owned())
 }
 
 #[cfg(test)]
@@ -195,21 +198,32 @@ mod tests {
 
     #[test]
     fn classifies_test_exit_codes() {
-        assert_eq!(TestOutcome::from_code(Some(0)), TestOutcome::Good);
-        assert_eq!(TestOutcome::from_code(Some(1)), TestOutcome::Bad);
-        assert_eq!(TestOutcome::from_code(Some(125)), TestOutcome::Skip);
-        assert_eq!(TestOutcome::from_code(None), TestOutcome::Bad);
+        for (code, outcome) in [
+            (0, TestOutcome::Good),
+            (1, TestOutcome::Bad),
+            (124, TestOutcome::Bad),
+            (125, TestOutcome::Skip),
+        ] {
+            assert_eq!(TestOutcome::from_code(Some(code)).unwrap(), outcome);
+        }
+        for code in [Some(126), Some(127), Some(130), Some(255), None] {
+            assert!(TestOutcome::from_code(code).is_err());
+        }
     }
 
     #[test]
-    fn parses_git_bisect_success_message() {
-        let output = "abc123 is the first bad commit\ncommit abc123\n";
-        assert_eq!(parse_first_bad_commit(output), Some("abc123".to_string()));
-    }
-
-    #[test]
-    fn trims_output_tail() {
-        let text = "1\n2\n3\n4";
-        assert_eq!(tail_lines(text, 2), "3\n4");
+    fn only_accepts_git_completion_lines() {
+        for size in [40, 64] {
+            let id = "a".repeat(size);
+            for term in ["bad", "'bad'"] {
+                let line = format!("{id} is the first {term} commit\n");
+                assert_eq!(parse_first_bad_commit(&line).as_deref(), Some(id.as_str()));
+                assert_eq!(parse_first_bad_commit(&format!("Bisecting:\n{line}")), None);
+            }
+        }
+        assert_eq!(
+            parse_first_bad_commit("unrelated is the first bad commit"),
+            None
+        );
     }
 }

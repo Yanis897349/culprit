@@ -3,6 +3,7 @@ use clap::Parser;
 
 mod ai;
 mod bisect;
+mod capture;
 mod cli;
 mod config;
 mod doctor;

@@ -5,7 +5,7 @@ use clap::{Args, Parser, Subcommand};
 use dialoguer::{theme::ColorfulTheme, Confirm, Input};
 
 use crate::{
-    ai::{AiClient, AiInput},
+    ai::{AiClient, CommitContext},
     bisect::{BisectOptions, BisectRunner},
     config::Config,
     doctor,
@@ -39,7 +39,7 @@ pub struct RunArgs {
     /// Known bad commit or ref.
     #[arg(long)]
     pub bad: Option<String>,
-    /// Test command. Exit 0 means good, non-zero means bad, 125 means skip.
+    /// Shell test. Exit 0 for good, 1–124 for bad, 125 to skip, 126+ to abort.
     #[arg(long = "cmd")]
     pub command: Option<String>,
     /// Allow running with uncommitted or untracked changes.
@@ -106,23 +106,28 @@ async fn run_bisect(mut args: RunArgs) -> Result<()> {
     let report = runner.run(BisectOptions { good, bad, command })?;
     output::print_bisect_report(&report);
 
-    let send_ai = should_send_ai(args.ai, args.yes, interactive)?;
-    if send_ai {
+    if args.ai || interactive {
         explain_report(
-            &repo_path,
+            GitRepo::open(repo_path)?,
             &report.culprit,
             report.failing_output_tail(),
             true,
+            args.yes,
         )
         .await?;
     }
-
     Ok(())
 }
 
 async fn explain(args: ExplainArgs) -> Result<()> {
-    let send_ai = should_send_ai(args.ai, args.yes, false)?;
-    explain_report(&args.repo, &args.commit, None, send_ai).await
+    explain_report(
+        GitRepo::open(args.repo)?,
+        &args.commit,
+        None,
+        args.ai,
+        args.yes,
+    )
+    .await
 }
 
 fn fill_run_args(args: &mut RunArgs) -> Result<()> {
@@ -152,50 +157,43 @@ fn fill_run_args(args: &mut RunArgs) -> Result<()> {
     Ok(())
 }
 
-fn should_send_ai(ai_requested: bool, skip_prompt: bool, guided_flow: bool) -> Result<bool> {
-    if ai_requested {
-        return if skip_prompt {
-            Ok(true)
-        } else {
-            should_prompt_for_ai()
-        };
-    }
-
-    if guided_flow {
-        return should_prompt_for_ai();
-    }
-
-    Ok(false)
-}
-
-fn should_prompt_for_ai() -> Result<bool> {
-    Ok(Confirm::with_theme(&ColorfulTheme::default())
-        .with_prompt("Send bounded commit context to your configured AI provider?")
-        .default(false)
-        .interact()?)
-}
-
 async fn explain_report(
-    repo_path: &PathBuf,
-    commit: &str,
+    repo: GitRepo,
+    revision: &str,
     failing_output: Option<String>,
-    send_ai: bool,
+    request_ai: bool,
+    skip_prompt: bool,
 ) -> Result<()> {
-    let repo = GitRepo::open(repo_path)?;
-    let local = repo.commit_context(commit, failing_output)?;
-    output::print_commit_context(&local);
-
-    if !send_ai {
+    let commit = repo.resolve_commit(revision)?;
+    let stat = repo.show_stat(&commit)?;
+    output::print_commit_context(&commit, &stat);
+    if !request_ai {
         return Ok(());
     }
 
-    let config = Config::load_for_repo(repo.root())?;
-    if !config.ai.available() {
+    let config = Config::load_for_repo(repo.root())?.ai;
+    let endpoint = config.endpoint()?;
+    if skip_prompt {
+        config.check_unattended_endpoint()?;
+    } else if !Confirm::with_theme(&ColorfulTheme::default())
+        .with_prompt(format!("Send metadata, diff stat, up to {} diff bytes and any failing output tail to {endpoint}?", config.max_diff_bytes))
+        .default(false)
+        .interact()?
+    {
+        return Ok(());
+    }
+    if !config.available() {
         bail!("CULPRIT_API_KEY is not set, local explanation was printed without AI");
     }
 
-    let client = AiClient::new(config.ai)?;
-    let summary = client.summarize(AiInput::from(local)).await?;
+    let input = CommitContext {
+        metadata: repo.show_metadata(&commit)?,
+        diff: repo.show_diff(&commit, config.max_diff_bytes)?,
+        commit,
+        stat,
+        failing_output,
+    };
+    let summary = AiClient::new(config)?.summarize(&input).await?;
     output::print_ai_summary(&summary);
     Ok(())
 }

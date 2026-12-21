@@ -52,7 +52,10 @@ fn check_repo(path: &Path) -> Result<GitRepo> {
 
 fn check_ai_config(repo_root: &Path) -> Result<()> {
     let config = Config::load_for_repo(repo_root)?;
-    println!("OK  ai base url: {}", config.ai.base_url);
+    println!(
+        "OK  ai base url: {}",
+        config.ai.provider_url()?.as_str().trim_end_matches('/')
+    );
     println!("OK  ai model: {}", config.ai.model);
     if config.ai.available() {
         println!("OK  ai key: CULPRIT_API_KEY is set");
