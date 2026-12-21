@@ -87,7 +87,7 @@ impl BisectRunner {
         command: &str,
         interrupted: &AtomicBool,
     ) -> Result<(String, Vec<BisectStep>)> {
-        let mut steps = Vec::new();
+        let mut steps: Vec<BisectStep> = Vec::new();
         self.repo.git_success(&["bisect", "bad", bad])?;
         let mut result = self.repo.git_success(&["bisect", "good", good])?;
         loop {
@@ -97,6 +97,11 @@ impl BisectRunner {
                 return Ok((found, steps));
             }
             let commit = self.repo.resolve_commit("HEAD")?;
+            ensure!(
+                commit != good && commit != bad && !steps.iter().any(|step| step.commit == commit),
+                "git bisect did not advance to a new candidate: {}",
+                result.combined_trimmed()
+            );
             let (outcome, output_tail) = run_test_command(&self.repo, command)
                 .with_context(|| format!("test command aborted at {commit}"))?;
             ensure!(!interrupted.load(Ordering::Relaxed), "bisect interrupted");
@@ -178,10 +183,11 @@ fn run_test_command(repo: &GitRepo, command: &str) -> Result<(TestOutcome, Strin
 }
 
 fn parse_first_bad_commit(output: &str) -> Option<String> {
-    let oid = output
-        .lines()
-        .next()?
-        .strip_suffix(" is the first bad commit")?;
+    let line = output.lines().next()?;
+    // Git 2.56 quotes the term, while older releases print it unquoted.
+    let oid = line
+        .strip_suffix(" is the first 'bad' commit")
+        .or_else(|| line.strip_suffix(" is the first bad commit"))?;
     (matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
         .then(|| oid.to_owned())
 }
@@ -209,9 +215,11 @@ mod tests {
     fn only_accepts_git_completion_lines() {
         for size in [40, 64] {
             let id = "a".repeat(size);
-            let line = format!("{id} is the first bad commit\n");
-            assert_eq!(parse_first_bad_commit(&line), Some(id));
-            assert_eq!(parse_first_bad_commit(&format!("Bisecting:\n{line}")), None);
+            for term in ["bad", "'bad'"] {
+                let line = format!("{id} is the first {term} commit\n");
+                assert_eq!(parse_first_bad_commit(&line).as_deref(), Some(id.as_str()));
+                assert_eq!(parse_first_bad_commit(&format!("Bisecting:\n{line}")), None);
+            }
         }
         assert_eq!(
             parse_first_bad_commit("unrelated is the first bad commit"),

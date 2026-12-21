@@ -9,7 +9,7 @@ if [ -e "$target" ]; then
 fi
 
 mkdir -p "$target"
-git -C "$target" init >/dev/null
+git -C "$target" init -b main >/dev/null
 git -C "$target" config user.name "Culprit Demo"
 git -C "$target" config user.email "demo@example.com"
 git -C "$target" config commit.gpgsign false

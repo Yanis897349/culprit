@@ -11,11 +11,13 @@ from the repository root. Tests need no credentials.
 
 - Exercise checkout changes in the disposable histories in `tests/cli.rs`.
   Assert the reported culprit field, branch or detached HEAD and remaining
-  bisect state. A hash can also appear in the transcript.
+  bisect state. A hash can also appear in the transcript. Cover both quoted
+  and unquoted Git terms when changing completion detection.
 - Resolve refs before starting. Never reset a session you did not start or
   discard user edits to make cleanup succeed.
 - Keep local commands independent of provider credentials. Use only synthetic
   patches, logs and loopback providers in request tests. Keep the consent
   prompt, payload limits and README aligned when changing outbound data.
 - Run `./scripts/check.sh` before handoff. For manifest or packaging changes,
-  also run `cargo package --locked` from a clean checkout.
+  verify a clean checkout with `cargo package --locked --target-dir target/package-check`.
+  This keeps the packaged binary out of the integration tests’ target directory.

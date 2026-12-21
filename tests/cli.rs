@@ -112,7 +112,7 @@ fn yes_requires_ai_flag() {
     let good = repo.commit_file("status.txt", "ok\n", "good");
     repo.commit_file("status.txt", "broken\n", "bad");
 
-    let mut command = Command::cargo_bin("culprit").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_culprit"));
     command.args([
         "run",
         "--repo",
@@ -152,7 +152,7 @@ fn run_rejects_dirty_worktree_by_default() {
     repo.commit_file("status.txt", "broken\n", "bad");
     fs::write(repo.path().join("scratch.txt"), "untracked\n").unwrap();
 
-    let mut command = Command::cargo_bin("culprit").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_culprit"));
     command.args([
         "run",
         "--repo",
@@ -176,7 +176,7 @@ fn doctor_reports_repo_and_ai_status() {
     let repo = FixtureRepo::new();
     repo.commit_file("status.txt", "ok\n", "good");
 
-    let mut command = Command::cargo_bin("culprit").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_culprit"));
     command
         .args(["doctor", "--repo", repo.path().to_str().unwrap()])
         .env_remove("CULPRIT_API_KEY");
@@ -203,7 +203,7 @@ model = "repo-local-model"
     )
     .unwrap();
 
-    let mut command = Command::cargo_bin("culprit").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_culprit"));
     command
         .args(["doctor", "--repo", repo.path().to_str().unwrap()])
         .env_remove("CULPRIT_API_KEY")
@@ -223,7 +223,7 @@ model = "repo-local-model"
 fn doctor_fails_outside_git_repo() {
     let dir = TempDir::new().unwrap();
 
-    let mut command = Command::cargo_bin("culprit").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_culprit"));
     command.args(["doctor", "--repo", dir.path().to_str().unwrap()]);
 
     command
@@ -237,7 +237,7 @@ fn explain_prints_local_context_without_ai_prompt() {
     let repo = FixtureRepo::new();
     let commit = repo.commit_file("status.txt", "ok\n", "good");
 
-    let mut command = Command::cargo_bin("culprit").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_culprit"));
     command.args(["explain", &commit, "--repo", repo.path().to_str().unwrap()]);
 
     command
@@ -256,8 +256,7 @@ fn unattended_explanation_requires_explicit_custom_provider() {
         "[ai]\nbase_url = \"http://127.0.0.1:1/v1\"\n",
     )
     .unwrap();
-    Command::cargo_bin("culprit")
-        .unwrap()
+    Command::new(env!("CARGO_BIN_EXE_culprit"))
         .args(["explain", "HEAD", "--ai", "--yes", "--repo"])
         .arg(repo.path())
         .env_remove("CULPRIT_BASE_URL")
@@ -272,8 +271,7 @@ fn local_explanation_does_not_require_valid_ai_config_or_dump_file_content() {
     let repo = FixtureRepo::new();
     let head = repo.commit_file("status.txt", "private content\n", "good");
     fs::write(repo.path().join(".culprit.toml"), "invalid toml").unwrap();
-    Command::cargo_bin("culprit")
-        .unwrap()
+    Command::new(env!("CARGO_BIN_EXE_culprit"))
         .args(["explain", "HEAD", "--repo"])
         .arg(repo.path())
         .assert()
@@ -305,9 +303,10 @@ impl FixtureRepo {
         repo
     }
 
-    fn bisect(&self, good: &str, bad: &str, cmd: &str) -> Command {
-        let mut command = Command::cargo_bin("culprit").unwrap();
+    fn bisect(&self, good: &str, bad: &str, cmd: &str) -> assert_cmd::Command {
+        let mut command = assert_cmd::Command::new(env!("CARGO_BIN_EXE_culprit"));
         command
+            .timeout(std::time::Duration::from_secs(15))
             .arg("run")
             .arg("--repo")
             .arg(self.path())
