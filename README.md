@@ -1,110 +1,81 @@
 # Culprit
 
-AI-powered Git bisect for engineers who want the culprit commit and a concise explanation without sending their whole repository to a hosted product.
+Find the first commit that breaks a test. Culprit runs your command at Git's
+bisect candidates, prints the commits it tried, then restores your checkout.
+An optional second step asks your model provider to explain the change.
 
-![Culprit terminal demo](docs/demo.svg)
+## Try it on four commits
 
-Culprit is a local-first Rust CLI that guides a bisect run, executes your test command at each candidate commit, restores your original checkout, and can optionally summarize the suspect commit with your own OpenAI-compatible API key.
-
-## Why this exists
-
-`git bisect` is powerful, but the workflow is easy to fumble when a failure is urgent. Culprit wraps the sharp parts with a safer terminal assistant:
-
-- guided or fully scripted bisect runs
-- clean-worktree checks before checkout changes
-- deterministic Git bisect semantics
-- concise transcript of tested commits and outcomes
-- optional AI summary of the suspect commit, diff stat, bounded diff excerpt, and failing-output tail
-- no hosted backend and no project-owned inference bill
-
-## Install
+You'll need stable Rust, Git and a POSIX shell. From this checkout, run
 
 ```sh
-cargo install --path .
+demo="$(mktemp -d)/demo"
+./scripts/create-demo-repo.sh "$demo"
+cargo run --locked -- run --repo "$demo" \
+  --good HEAD~3 --bad HEAD --cmd 'grep -qx ok status.txt'
+git -C "$demo" log -1 --oneline HEAD~1
 ```
 
-From a published checkout, you can also run directly:
+The `culprit` line should match `HEAD~1`, the commit that changed `status.txt`
+from `ok` to `broken`. The tip only adds a file.
+
+## Use it in your repository
+
+Install with `cargo install --locked --path .`. Run `culprit doctor` in the
+target checkout, then `culprit run` for prompts or supply all three arguments.
 
 ```sh
-cargo run -- doctor
+culprit run --good v1.2.0 --bad HEAD --cmd 'cargo test failing_case'
+culprit explain HEAD~1
 ```
 
-## Quickstart
+Choose endpoints where you have already verified the outcome. Git can resolve
+adjacent endpoints without running a test. Commands run via `sh -c` at the
+repository root with your permissions. Only run code you trust.
 
-Run the guided flow:
+| Test exit | What Culprit does |
+| --- | --- |
+| 0 | Marks the revision good |
+| 1–124 | Marks it bad |
+| 125 | Skips it, which can leave the result inconclusive |
+| 126–127 | Stops to let you fix an unavailable command |
+| 128 or higher, or a signal | Aborts the search |
 
-```sh
-culprit run
-```
+Culprit refuses an active bisect and checks for tracked and untracked changes.
+`--allow-dirty` bypasses the cleanliness check. It never stashes your edits.
+Keep test artifacts outside tracked paths. If a test prevents restoration or
+the process is killed, inspect `git status`, preserve your edits, then run
+`git bisect reset` if a bisect remains active.
 
-Or run it non-interactively:
+## Optional explanations
 
-```sh
-culprit run \
-  --good v1.2.0 \
-  --bad HEAD \
-  --cmd "cargo test failing_case"
-```
+`culprit explain <ref>` prints a local change summary. Add `--ai` to review the
+destination and confirm a request. Guided runs offer the same choice. A
+scripted `run` without `--ai` stays local.
 
-Exit-code handling matches Git bisect conventions:
+The provider receives the commit ID, up to 4,000 bytes of metadata, 8,000
+bytes of diff statistics, a patch excerpt and up to 40 lines (8,000 bytes)
+of failing output. These can contain secrets. Culprit truncates content and
+does no secret redaction.
 
-- `0` means the commit is good
-- `125` means skip this commit
-- any other exit code means the commit is bad
+Set `CULPRIT_API_KEY` in the environment. Other environment variables override
+the `[ai]` section of `.culprit.toml` in the target repository.
 
-Explain a known suspect commit:
+| Environment | TOML key | Default |
+| --- | --- | --- |
+| `CULPRIT_BASE_URL` | `base_url` | `https://api.openai.com/v1` |
+| `CULPRIT_MODEL` | `model` | `gpt-4.1-mini` |
+| `CULPRIT_MAX_DIFF_BYTES` | `max_diff_bytes` | 24,000, capped at 1 MiB |
+| `CULPRIT_MAX_OUTPUT_TOKENS` | `max_output_tokens` | 800 |
+| `CULPRIT_TIMEOUT_SECONDS` | `timeout_seconds` | 60 |
 
-```sh
-culprit explain 4f3c2a1 --ai
-```
+`--ai --yes` skips confirmation. For a custom provider, set
+`CULPRIT_BASE_URL` explicitly in the invoking environment. The client
+rejects redirects and responses over 1 MiB.
 
-Check local setup:
+## Development
 
-```sh
-culprit doctor
-```
+Run `./scripts/check.sh` for formatting, Clippy and tests. The CLI suite
+creates temporary repositories. See [AGENTS.md](AGENTS.md) for focused checks.
 
-## AI configuration
-
-AI is optional and bring-your-own-key. Culprit does not store API keys and does not send repository content unless you explicitly opt in with `--ai` or the guided confirmation prompt. Use `--ai --yes` for scripted runs that should skip the confirmation prompt.
-
-Environment variables:
-
-```sh
-export CULPRIT_API_KEY="..."
-export CULPRIT_BASE_URL="https://api.openai.com/v1"
-export CULPRIT_MODEL="gpt-4.1-mini"
-export CULPRIT_MAX_DIFF_BYTES="24000"
-export CULPRIT_MAX_OUTPUT_TOKENS="800"
-export CULPRIT_TIMEOUT_SECONDS="60"
-```
-
-You can also set non-secret defaults in `.culprit.toml`:
-
-```toml
-[ai]
-base_url = "https://api.openai.com/v1"
-model = "gpt-4.1-mini"
-max_diff_bytes = 24000
-max_output_tokens = 800
-timeout_seconds = 60
-```
-
-When `--repo` points at another checkout, Culprit reads `.culprit.toml` from that repository root.
-
-## Safety model
-
-Culprit is designed for real repositories:
-
-- refuses to bisect a dirty worktree unless `--allow-dirty` is passed
-- uses Git itself for checkout and bisect state
-- calls `git bisect reset` after successful and failed runs
-- captures only a short test-output tail for summaries
-- trims diff context before AI calls
-- bounds AI response length and request timeout
-
-The test command should not modify tracked files. If your test suite creates build output, configure it to write ignored files or temporary directories.
-
-## License
-
-MIT
+[MIT license](LICENSE)
