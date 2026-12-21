@@ -39,7 +39,7 @@ pub struct RunArgs {
     /// Known bad commit or ref.
     #[arg(long)]
     pub bad: Option<String>,
-    /// Test command. Exit 0 means good, non-zero means bad, 125 means skip.
+    /// Shell test. Exit 0 for good, 1–124 for bad, 125 to skip, 126+ to abort.
     #[arg(long = "cmd")]
     pub command: Option<String>,
     /// Allow running with uncommitted or untracked changes.

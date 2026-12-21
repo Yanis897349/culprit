@@ -36,5 +36,5 @@ Created demo repo at $target
 
 Try:
   cd "$target"
-  culprit run --good HEAD~3 --bad HEAD --cmd "grep -q ok status.txt"
+  culprit run --good HEAD~3 --bad HEAD --cmd "grep -qx ok status.txt"
 EOF

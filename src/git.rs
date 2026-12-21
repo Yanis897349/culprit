@@ -22,12 +22,9 @@ pub struct CommandResult {
 impl GitRepo {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let output = Command::new("git")
-            .args([
-                "-C",
-                path.as_ref().to_string_lossy().as_ref(),
-                "rev-parse",
-                "--show-toplevel",
-            ])
+            .arg("-C")
+            .arg(path.as_ref())
+            .args(["rev-parse", "--show-toplevel"])
             .output()
             .context("failed to run git")?;
 
@@ -36,7 +33,7 @@ impl GitRepo {
         }
 
         Ok(Self {
-            root: PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()),
+            root: PathBuf::from(String::from_utf8(output.stdout)?.trim_end_matches(['\r', '\n'])),
         })
     }
 
@@ -49,6 +46,8 @@ impl GitRepo {
             .arg("-C")
             .arg(&self.root)
             .args(args)
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "C")
             .output()
             .with_context(|| format!("failed to run git {}", args.join(" ")))?;
 
@@ -75,12 +74,23 @@ impl GitRepo {
         Ok(())
     }
 
-    pub fn current_commit(&self) -> Result<String> {
-        Ok(self
-            .git_success(&["rev-parse", "HEAD"])?
-            .stdout
-            .trim()
-            .to_string())
+    pub fn ensure_no_bisect(&self) -> Result<()> {
+        // Linked worktrees keep per-checkout state outside the working directory.
+        let path = self.git_success(&["rev-parse", "--git-path", "BISECT_START"])?;
+        if self.root.join(path.stdout.trim_end()).try_exists()? {
+            bail!("git bisect already in progress, finish or reset it first");
+        }
+        Ok(())
+    }
+
+    pub fn resolve_commit(&self, revision: &str) -> Result<String> {
+        let result = self.git_success(&[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{revision}^{{commit}}"),
+        ])?;
+        Ok(result.stdout.trim().to_owned())
     }
 
     pub fn commit_context(
