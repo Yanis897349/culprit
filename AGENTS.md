@@ -18,6 +18,9 @@ from the repository root. Tests need no credentials.
 - Keep local commands independent of provider credentials. Use only synthetic
   patches, logs and loopback providers in request tests. Keep the consent
   prompt, payload limits and README aligned when changing outbound data.
+- For dependency updates, run `cargo deny --locked check advisories` and
+  review the changed crates in `Cargo.lock`. Exercise a loopback request
+  when changing the HTTP client.
 - Run `./scripts/check.sh` before handoff. For manifest or packaging changes,
   verify a clean checkout with `cargo package --locked --target-dir target/package-check`.
   This keeps the packaged binary out of the integration tests’ target directory.
