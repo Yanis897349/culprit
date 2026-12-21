@@ -1,10 +1,13 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use crate::config::AiConfig;
+use crate::{
+    capture::{truncate_bytes, OUTPUT_BYTES},
+    config::AiConfig,
+};
 
 #[derive(Debug, Clone)]
 pub struct CommitContext {
@@ -13,11 +16,6 @@ pub struct CommitContext {
     pub stat: String,
     pub diff: String,
     pub failing_output: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub struct AiInput {
-    context: CommitContext,
 }
 
 pub struct AiClient {
@@ -53,6 +51,7 @@ impl AiClient {
     pub fn new(config: AiConfig) -> Result<Self> {
         Ok(Self {
             http: Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(config.timeout_seconds))
                 .build()
                 .context("failed to build HTTP client")?,
@@ -60,13 +59,13 @@ impl AiClient {
         })
     }
 
-    pub async fn summarize(&self, input: AiInput) -> Result<String> {
+    pub async fn summarize(&self, input: &CommitContext) -> Result<String> {
         let key = self
             .config
             .api_key
             .as_deref()
             .context("CULPRIT_API_KEY is required for AI summaries")?;
-        let prompt = build_prompt(&input.context, self.config.max_diff_bytes);
+        let prompt = build_prompt(input);
         let request = ChatRequest {
             model: self.config.model.clone(),
             temperature: 0.2,
@@ -83,41 +82,46 @@ impl AiClient {
             ],
         };
 
-        let response = self
+        let mut response = self
             .http
-            .post(self.config.chat_completions_url())
+            .post(self.config.endpoint()?)
             .bearer_auth(key)
             .json(&request)
             .send()
             .await
             .context("AI request failed")?
             .error_for_status()
-            .context("AI provider returned an error")?
-            .json::<ChatResponse>()
-            .await
-            .context("failed to parse AI response")?;
-
-        Ok(response
+            .context("AI provider returned an error")?;
+        ensure!(
+            response.status().is_success(),
+            "unexpected provider status {}",
+            response.status()
+        );
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            ensure!(
+                body.len() + chunk.len() <= 1_048_576,
+                "AI response exceeded 1 MiB"
+            );
+            body.extend_from_slice(&chunk);
+        }
+        let response: ChatResponse =
+            serde_json::from_slice(&body).context("failed to parse AI response")?;
+        response
             .choices
             .into_iter()
             .next()
             .map(|choice| choice.message.content)
-            .unwrap_or_else(|| "AI provider returned no summary.".to_string()))
+            .filter(|text| !text.trim().is_empty())
+            .context("AI provider returned no summary")
     }
 }
 
-impl From<CommitContext> for AiInput {
-    fn from(context: CommitContext) -> Self {
-        Self { context }
-    }
-}
-
-pub fn build_prompt(context: &CommitContext, max_diff_bytes: usize) -> String {
-    let diff = truncate_bytes(&context.diff, max_diff_bytes);
+fn build_prompt(context: &CommitContext) -> String {
     let failing_output = context
         .failing_output
         .as_deref()
-        .map(|output| truncate_bytes(output, 8_000))
+        .map(|output| truncate_bytes(output, OUTPUT_BYTES))
         .unwrap_or("No failing output was captured.".to_string());
 
     format!(
@@ -148,21 +152,8 @@ Trimmed diff:
         metadata = context.metadata,
         stat = context.stat,
         failing_output = failing_output,
-        diff = diff,
+        diff = context.diff,
     )
-}
-
-pub fn truncate_bytes(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-
-    format!("{}\n\n[trimmed to {max_bytes} bytes]", &text[..end])
 }
 
 #[cfg(test)]
@@ -170,22 +161,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncates_on_utf8_boundary() {
-        let text = "aébc";
-        assert_eq!(truncate_bytes(text, 2), "a\n\n[trimmed to 2 bytes]");
-    }
-
-    #[test]
     fn prompt_contains_bounded_context() {
         let context = CommitContext {
             commit: "abc123".to_string(),
             metadata: "Author: Ada".to_string(),
             stat: "file.rs | 1 +".to_string(),
-            diff: "0123456789".to_string(),
+            diff: truncate_bytes("0123456789", 4),
             failing_output: Some("failed assertion".to_string()),
         };
 
-        let prompt = build_prompt(&context, 4);
+        let prompt = build_prompt(&context);
 
         assert!(prompt.contains("abc123"));
         assert!(prompt.contains("failed assertion"));

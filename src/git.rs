@@ -1,11 +1,12 @@
 use std::{
+    io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 use anyhow::{bail, Context, Result};
 
-use crate::ai::CommitContext;
+use crate::capture::truncate_bytes;
 
 #[derive(Debug, Clone)]
 pub struct GitRepo {
@@ -22,6 +23,7 @@ pub struct CommandResult {
 impl GitRepo {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let output = Command::new("git")
+            .env_remove("CULPRIT_API_KEY")
             .arg("-C")
             .arg(path.as_ref())
             .args(["rev-parse", "--show-toplevel"])
@@ -43,6 +45,7 @@ impl GitRepo {
 
     pub fn git(&self, args: &[&str]) -> Result<CommandResult> {
         let output = Command::new("git")
+            .env_remove("CULPRIT_API_KEY")
             .arg("-C")
             .arg(&self.root)
             .args(args)
@@ -93,35 +96,49 @@ impl GitRepo {
         Ok(result.stdout.trim().to_owned())
     }
 
-    pub fn commit_context(
-        &self,
-        commit: &str,
-        failing_output: Option<String>,
-    ) -> Result<CommitContext> {
-        let metadata = self
-            .git_success(&["show", "--no-patch", "--format=fuller", commit])?
-            .stdout;
-        let stat = self
-            .git_success(&[
-                "show",
-                "--stat",
-                "--oneline",
-                "--summary",
-                "--no-renames",
-                commit,
-            ])?
-            .stdout;
-        let diff = self
-            .git_success(&["show", "--format=", "--no-ext-diff", "--no-renames", commit])?
-            .stdout;
+    pub fn show_stat(&self, commit: &str) -> Result<String> {
+        self.show_limited(commit, &["--stat", "--oneline", "--summary"], 8_000)
+    }
 
-        Ok(CommitContext {
-            commit: commit.to_string(),
-            metadata,
-            stat,
-            diff,
-            failing_output,
-        })
+    pub fn show_metadata(&self, commit: &str) -> Result<String> {
+        self.show_limited(commit, &["--no-patch", "--format=fuller"], 4_000)
+    }
+
+    pub fn show_diff(&self, commit: &str, limit: usize) -> Result<String> {
+        self.show_limited(commit, &["--format="], limit)
+    }
+
+    fn show_limited(&self, commit: &str, flags: &[&str], limit: usize) -> Result<String> {
+        let mut child = Command::new("git")
+            .env_remove("CULPRIT_API_KEY")
+            .arg("-C")
+            .arg(&self.root)
+            .args([
+                "show",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+            ])
+            .args(flags)
+            .args([commit, "--"])
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut stdout = child.stdout.take().context("missing git output")?;
+        let mut bytes = Vec::new();
+        // Drain the remainder without retaining an entire generated file in memory.
+        let read = stdout
+            .by_ref()
+            .take(limit.saturating_add(1) as u64)
+            .read_to_end(&mut bytes)
+            .and_then(|_| io::copy(&mut stdout, &mut io::sink()));
+        drop(stdout);
+        let status = child.wait()?;
+        read?;
+        if !status.success() {
+            bail!("git show {commit} failed ({status})");
+        }
+        Ok(truncate_bytes(&String::from_utf8_lossy(&bytes), limit))
     }
 }
 

@@ -1,6 +1,7 @@
 use std::{env, fs, path::Path};
 
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
+use reqwest::Url;
 use serde::Deserialize;
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
@@ -40,10 +41,10 @@ struct FileAiConfig {
 
 impl Config {
     pub fn load_for_repo(repo_root: &Path) -> Result<Self> {
-        Self::from_sources(&repo_root.join(".culprit.toml"))
+        Self::from_sources(&repo_root.join(".culprit.toml"), |name| env::var(name).ok())
     }
 
-    pub fn from_sources(path: &Path) -> Result<Self> {
+    fn from_sources(path: &Path, lookup: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let file = if path.exists() {
             let raw = fs::read_to_string(path)
                 .with_context(|| format!("failed to read {}", path.display()))?;
@@ -56,32 +57,26 @@ impl Config {
         let file_ai = file.ai.unwrap_or_default();
         Ok(Self {
             ai: AiConfig {
-                api_key: env::var("CULPRIT_API_KEY")
-                    .ok()
-                    .filter(|value| !value.is_empty()),
-                base_url: env::var("CULPRIT_BASE_URL")
-                    .ok()
+                api_key: lookup("CULPRIT_API_KEY").filter(|value| !value.is_empty()),
+                base_url: lookup("CULPRIT_BASE_URL")
                     .filter(|value| !value.is_empty())
                     .or(file_ai.base_url)
                     .unwrap_or_else(|| DEFAULT_BASE_URL.to_string()),
-                model: env::var("CULPRIT_MODEL")
-                    .ok()
+                model: lookup("CULPRIT_MODEL")
                     .filter(|value| !value.is_empty())
                     .or(file_ai.model)
                     .unwrap_or_else(|| DEFAULT_MODEL.to_string()),
-                max_diff_bytes: env::var("CULPRIT_MAX_DIFF_BYTES")
-                    .ok()
+                max_diff_bytes: lookup("CULPRIT_MAX_DIFF_BYTES")
                     .and_then(|value| value.parse().ok())
                     .or(file_ai.max_diff_bytes)
-                    .unwrap_or(DEFAULT_MAX_DIFF_BYTES),
-                max_output_tokens: env::var("CULPRIT_MAX_OUTPUT_TOKENS")
-                    .ok()
+                    .unwrap_or(DEFAULT_MAX_DIFF_BYTES)
+                    .min(1_048_576),
+                max_output_tokens: lookup("CULPRIT_MAX_OUTPUT_TOKENS")
                     .and_then(|value| value.parse().ok())
                     .or(file_ai.max_output_tokens)
                     .filter(|value| *value > 0)
                     .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS),
-                timeout_seconds: env::var("CULPRIT_TIMEOUT_SECONDS")
-                    .ok()
+                timeout_seconds: lookup("CULPRIT_TIMEOUT_SECONDS")
                     .and_then(|value| value.parse().ok())
                     .or(file_ai.timeout_seconds)
                     .filter(|value| *value > 0)
@@ -96,8 +91,35 @@ impl AiConfig {
         self.api_key.is_some()
     }
 
-    pub fn chat_completions_url(&self) -> String {
-        format!("{}/chat/completions", self.base_url.trim_end_matches('/'))
+    pub fn provider_url(&self) -> Result<Url> {
+        let url = Url::parse(&self.base_url).context("invalid AI base URL")?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "use an HTTP(S) base URL without credentials, query, or fragment"
+        );
+        Ok(url)
+    }
+
+    pub fn endpoint(&self) -> Result<Url> {
+        let mut url = self.provider_url()?;
+        url.set_path(&format!(
+            "{}/chat/completions",
+            url.path().trim_end_matches('/')
+        ));
+        Ok(url)
+    }
+
+    pub fn check_unattended_endpoint(&self) -> Result<()> {
+        ensure!(
+            self.base_url.trim_end_matches('/') == DEFAULT_BASE_URL
+                || env::var("CULPRIT_BASE_URL").is_ok_and(|url| url == self.base_url),
+            "set CULPRIT_BASE_URL to confirm a custom provider for --yes"
+        );
+        Ok(())
     }
 }
 
@@ -112,7 +134,7 @@ mod tests {
     #[test]
     fn loads_defaults_without_file() {
         let dir = tempdir().unwrap();
-        let config = Config::from_sources(&dir.path().join(".culprit.toml")).unwrap();
+        let config = Config::from_sources(&dir.path().join(".culprit.toml"), |_| None).unwrap();
 
         assert_eq!(config.ai.base_url, DEFAULT_BASE_URL);
         assert_eq!(config.ai.model, DEFAULT_MODEL);
@@ -138,7 +160,7 @@ timeout_seconds = 10
         )
         .unwrap();
 
-        let config = Config::from_sources(&path).unwrap();
+        let config = Config::from_sources(&path, |_| None).unwrap();
 
         assert_eq!(config.ai.base_url, "http://localhost:11434/v1");
         assert_eq!(config.ai.model, "local-model");
@@ -146,5 +168,16 @@ timeout_seconds = 10
         assert_eq!(config.ai.max_output_tokens, 400);
         assert_eq!(config.ai.timeout_seconds, 10);
         assert_eq!(config.ai.api_key, None);
+        let config = Config::from_sources(&path, |name| match name {
+            "CULPRIT_BASE_URL" => Some("https://provider.example/v1/".into()),
+            "CULPRIT_MAX_DIFF_BYTES" => Some("9999999".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(
+            config.ai.endpoint().unwrap().as_str(),
+            "https://provider.example/v1/chat/completions"
+        );
+        assert_eq!(config.ai.max_diff_bytes, 1_048_576);
     }
 }

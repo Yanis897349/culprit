@@ -1,7 +1,4 @@
-use crate::{
-    ai::CommitContext,
-    bisect::{BisectReport, TestOutcome},
-};
+use crate::bisect::{BisectReport, TestOutcome};
 
 pub fn print_bisect_report(report: &BisectReport) {
     println!("\nCulprit found");
@@ -10,6 +7,10 @@ pub fn print_bisect_report(report: &BisectReport) {
     println!("  bad:     {}", report.bad);
     println!("  command: {}", report.command);
     println!("  elapsed: {:.2?}", report.elapsed);
+    if report.steps.is_empty() {
+        println!("\nGit resolved the range without testing an intermediate commit.");
+        return;
+    }
     println!("\nTested commits:");
 
     for step in &report.steps {
@@ -22,10 +23,10 @@ pub fn print_bisect_report(report: &BisectReport) {
     }
 }
 
-pub fn print_commit_context(context: &CommitContext) {
+pub fn print_commit_context(commit: &str, stat: &str) {
     println!("\nLocal suspect context");
-    println!("  commit: {}", context.commit);
-    println!("\n{}", context.stat.trim());
+    println!("  commit: {commit}");
+    println!("\n{}", stat.trim());
 }
 
 pub fn print_ai_summary(summary: &str) {

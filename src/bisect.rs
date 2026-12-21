@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read},
+    io,
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -10,9 +10,7 @@ use std::{
 
 use anyhow::{bail, ensure, Context, Result};
 
-use crate::git::GitRepo;
-
-const OUTPUT_BYTES: usize = 8_000;
+use crate::{capture::read_tail, git::GitRepo};
 
 #[derive(Debug, Clone)]
 pub struct BisectOptions {
@@ -179,23 +177,6 @@ fn run_test_command(repo: &GitRepo, command: &str) -> Result<(TestOutcome, Strin
     Ok((TestOutcome::from_code(status.code())?, tail?))
 }
 
-fn read_tail(mut stream: impl Read) -> io::Result<String> {
-    let mut bytes = Vec::with_capacity(2 * OUTPUT_BYTES);
-    let mut block = [0; OUTPUT_BYTES];
-    loop {
-        let n = stream.read(&mut block)?;
-        if n == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&block[..n]);
-        bytes.drain(..bytes.len().saturating_sub(OUTPUT_BYTES));
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<_> = text.lines().rev().take(40).collect();
-    lines.reverse();
-    Ok(lines.join("\n"))
-}
-
 fn parse_first_bad_commit(output: &str) -> Option<String> {
     let oid = output
         .lines()
@@ -236,15 +217,5 @@ mod tests {
             parse_first_bad_commit("unrelated is the first bad commit"),
             None
         );
-    }
-
-    #[test]
-    fn keeps_the_end_of_long_lines_and_multiline_output() {
-        let long = format!("{}failure", "x".repeat(OUTPUT_BYTES * 8));
-        let tail = read_tail(long.as_bytes()).unwrap();
-        assert_eq!(tail.len(), OUTPUT_BYTES);
-        assert!(tail.ends_with("failure"));
-        let lines = format!("first\n{}last\n", "a\n".repeat(39));
-        assert_eq!(read_tail(lines.as_bytes()).unwrap(), lines[6..].trim_end());
     }
 }

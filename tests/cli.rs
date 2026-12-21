@@ -247,6 +247,41 @@ fn explain_prints_local_context_without_ai_prompt() {
         .stdout(predicate::str::contains(commit));
 }
 
+#[test]
+fn unattended_explanation_requires_explicit_custom_provider() {
+    let repo = FixtureRepo::new();
+    repo.commit_file("status.txt", "ok\n", "good");
+    fs::write(
+        repo.path().join(".culprit.toml"),
+        "[ai]\nbase_url = \"http://127.0.0.1:1/v1\"\n",
+    )
+    .unwrap();
+    Command::cargo_bin("culprit")
+        .unwrap()
+        .args(["explain", "HEAD", "--ai", "--yes", "--repo"])
+        .arg(repo.path())
+        .env_remove("CULPRIT_BASE_URL")
+        .env("CULPRIT_API_KEY", "fixture")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("set CULPRIT_BASE_URL"));
+}
+
+#[test]
+fn local_explanation_does_not_require_valid_ai_config_or_dump_file_content() {
+    let repo = FixtureRepo::new();
+    let head = repo.commit_file("status.txt", "private content\n", "good");
+    fs::write(repo.path().join(".culprit.toml"), "invalid toml").unwrap();
+    Command::cargo_bin("culprit")
+        .unwrap()
+        .args(["explain", "HEAD", "--repo"])
+        .arg(repo.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(head))
+        .stdout(predicate::str::contains("private content").not());
+}
+
 struct FixtureRepo {
     dir: TempDir,
 }
